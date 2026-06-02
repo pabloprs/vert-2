@@ -1,0 +1,261 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Backyard Battalions - 5v5 Simulation</title>
+    <style>
+        body { margin: 0; overflow: hidden; background-color: #1a1a1a; font-family: 'Segoe UI', sans-serif; }
+        #canvas-container { width: 100vw; height: 100vh; }
+        
+        /* Interface Utilisateur En Jeu */
+        #ui-layer { position: absolute; top: 20px; left: 20px; color: white; text-shadow: 2px 2px 4px rgba(0,0,0,0.8); pointer-events: none; display: none; }
+        #crosshair { position: absolute; top: 50%; left: 50%; width: 6px; height: 6px; background-color: white; border-radius: 50%; transform: translate(-50%, -50%); pointer-events: none; display: none; }
+        
+        /* Menu Principal */
+        #menu { position: absolute; top: 0; left: 0; width: 100vw; height: 100vh; background: rgba(0,0,0,0.8); display: flex; flex-direction: column; align-items: center; justify-content: center; color: white; z-index: 10; }
+        .class-btn { background: #3b7a24; color: white; border: none; padding: 15px 30px; margin: 10px; font-size: 1.2rem; cursor: pointer; border-radius: 5px; width: 300px; transition: 0.2s; }
+        .class-btn:hover { background: #4caf50; transform: scale(1.05); }
+        .btn-lizard { background: #b8860b; } .btn-lizard:hover { background: #daa520; }
+        .btn-turtle { background: #8b4513; } .btn-turtle:hover { background: #a0522d; }
+    </style>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+</head>
+<body>
+
+    <div id="menu">
+        <h1>🐸 Backyard Battalions - Prototype</h1>
+        <p>Sélectionnez votre espèce pour rejoindre le match 5v5 (Bots)</p>
+        <button class="class-btn" onclick="startGame('frog')">🐸 Grenouille (Double Saut, Rapide)</button>
+        <button class="class-btn btn-lizard" onclick="startGame('lizard')">🦎 Lézard (Vitesse moyenne, Discret)</button>
+        <button class="class-btn btn-turtle" onclick="startGame('turtle')">🐢 Tortue (Lent, Très Résistant)</button>
+        <p style="margin-top: 20px; color: #aaa;">Clic gauche pour tirer. Z,Q,S,D pour bouger. Espace pour sauter.</p>
+    </div>
+
+    <div id="ui-layer">
+        <h2 id="class-display">Classe : ---</h2>
+        <h3 id="score-display">Ennemis restants : 5</h3>
+    </div>
+    <div id="crosshair"></div>
+
+    <div id="canvas-container"></div>
+
+    <script>
+        const container = document.getElementById('canvas-container');
+        const scene = new THREE.Scene();
+        scene.background = new THREE.Color(0x87CEEB);
+        scene.fog = new THREE.FogExp2(0x87CEEB, 0.015);
+
+        const camera = new THREE.PerspectiveCamera(75, window.innerWidth / window.innerHeight, 0.1, 1000);
+        const renderer = new THREE.WebGLRenderer({ antialias: true });
+        renderer.setSize(window.innerWidth, window.innerHeight);
+        container.appendChild(renderer.domElement);
+
+        // Lumières et Décor
+        const ambientLight = new THREE.AmbientLight(0xffffff, 0.6);
+        scene.add(ambientLight);
+        const sunLight = new THREE.DirectionalLight(0xfffaed, 0.8);
+        sunLight.position.set(50, 100, 50);
+        scene.add(sunLight);
+
+        const floor = new THREE.Mesh(new THREE.PlaneGeometry(200, 200), new THREE.MeshLambertMaterial({ color: 0x2e5c1e }));
+        floor.rotation.x = -Math.PI / 2;
+        scene.add(floor);
+
+        // Paramètres Joueur
+        let playerStats = { speed: 15, jumpForce: 8, maxJumps: 1 };
+        let jumpCount = 0;
+        let isGrounded = true;
+        let verticalVelocity = 0;
+        const GRAVITY = 25;
+        let isPlaying = false;
+        let enemiesAlive = 5;
+
+        // Variables de déplacement
+        let moveForward = false, moveBackward = false, moveLeft = false, moveRight = false;
+        const velocity = new THREE.Vector3();
+        const direction = new THREE.Vector3();
+
+        // Système de Raycaster pour le tir
+        const raycaster = new THREE.Raycaster();
+        const mouse = new THREE.Vector2(0, 0); // Toujours au centre pour un FPS
+
+        // Création des Bots (5v5)
+        const bots = [];
+        const botGeometry = new THREE.CylinderGeometry(1, 1, 3, 16);
+        
+        function createBots() {
+            // 4 Alliés (Bleus)
+            for(let i=0; i<4; i++) spawnBot(0x0000ff, false);
+            // 5 Ennemis (Rouges)
+            for(let i=0; i<5; i++) spawnBot(0xff0000, true);
+        }
+
+        function spawnBot(color, isEnemy) {
+            const botMat = new THREE.MeshLambertMaterial({ color: color });
+            const bot = new THREE.Mesh(botGeometry, botMat);
+            bot.position.set((Math.random() - 0.5) * 80, 1.5, (Math.random() - 0.5) * 80);
+            bot.isEnemy = isEnemy;
+            bot.isDead = false;
+            bot.speed = 5 + Math.random() * 5;
+            bot.targetMove = new THREE.Vector3();
+            scene.add(bot);
+            bots.push(bot);
+        }
+
+        createBots();
+
+        // Fonction pour démarrer le jeu
+        window.startGame = function(selectedClass) {
+            document.getElementById('menu').style.display = 'none';
+            document.getElementById('ui-layer').style.display = 'block';
+            document.getElementById('crosshair').style.display = 'block';
+            
+            // Appliquer les stats selon l'espèce
+            if (selectedClass === 'frog') {
+                playerStats = { speed: 20, jumpForce: 12, maxJumps: 2 };
+                document.getElementById('class-display').innerText = "Classe : Grenouille 🐸";
+            } else if (selectedClass === 'lizard') {
+                playerStats = { speed: 15, jumpForce: 8, maxJumps: 1 };
+                document.getElementById('class-display').innerText = "Classe : Lézard 🦎";
+            } else if (selectedClass === 'turtle') {
+                playerStats = { speed: 8, jumpForce: 6, maxJumps: 1 };
+                document.getElementById('class-display').innerText = "Classe : Tortue 🐢";
+            }
+            
+            camera.position.set(0, 2, 0);
+            document.body.requestPointerLock();
+            isPlaying = true;
+        };
+
+        // Contrôles PointerLock
+        document.addEventListener('pointerlockchange', () => {
+            if (document.pointerLockElement !== document.body) {
+                isPlaying = false;
+                document.getElementById('menu').style.display = 'flex';
+                document.getElementById('ui-layer').style.display = 'none';
+                document.getElementById('crosshair').style.display = 'none';
+            } else {
+                isPlaying = true;
+            }
+        });
+
+        document.addEventListener('mousemove', (event) => {
+            if (isPlaying) {
+                camera.rotation.y -= event.movementX * 0.002;
+                camera.rotation.x -= event.movementY * 0.002;
+                camera.rotation.x = Math.max(-Math.PI/2, Math.min(Math.PI/2, camera.rotation.x));
+            }
+        });
+
+        // Tir
+        document.addEventListener('mousedown', (event) => {
+            if (isPlaying && event.button === 0) { // Clic gauche
+                raycaster.setFromCamera(mouse, camera);
+                const intersects = raycaster.intersectObjects(bots);
+                
+                if (intersects.length > 0) {
+                    const hitBot = intersects[0].object;
+                    if (hitBot.isEnemy && !hitBot.isDead) {
+                        hitBot.material.color.setHex(0x555555); // Devient gris
+                        hitBot.isDead = true;
+                        hitBot.rotation.x = Math.PI / 2; // Tombe par terre
+                        hitBot.position.y = 0.5;
+                        enemiesAlive--;
+                        document.getElementById('score-display').innerText = "Ennemis restants : " + enemiesAlive;
+                        
+                        if (enemiesAlive === 0) {
+                            document.getElementById('score-display').innerText = "VICTOIRE ! Tous les ennemis sont neutralisés.";
+                            document.getElementById('score-display').style.color = "#4caf50";
+                        }
+                    }
+                }
+            }
+        });
+
+        // Clavier
+        const onKeyDown = (e) => {
+            switch(e.code) {
+                case 'KeyW': case 'KeyZ': moveForward = true; break;
+                case 'KeyA': case 'KeyQ': moveLeft = true; break;
+                case 'KeyS': moveBackward = true; break;
+                case 'KeyD': moveRight = true; break;
+                case 'Space':
+                    if (jumpCount < playerStats.maxJumps) {
+                        verticalVelocity = playerStats.jumpForce;
+                        jumpCount++;
+                        isGrounded = false;
+                    }
+                    break;
+            }
+        };
+        const onKeyUp = (e) => {
+            switch(e.code) {
+                case 'KeyW': case 'KeyZ': moveForward = false; break;
+                case 'KeyA': case 'KeyQ': moveLeft = false; break;
+                case 'KeyS': moveBackward = false; break;
+                case 'KeyD': moveRight = false; break;
+            }
+        };
+        document.addEventListener('keydown', onKeyDown);
+        document.addEventListener('keyup', onKeyUp);
+
+        // Boucle principale
+        const clock = new THREE.Clock();
+
+        function animate() {
+            requestAnimationFrame(animate);
+            const delta = clock.getDelta();
+
+            if (isPlaying) {
+                // Déplacements Joueur
+                direction.z = Number(moveForward) - Number(moveBackward);
+                direction.x = Number(moveRight) - Number(moveLeft);
+                direction.normalize();
+
+                velocity.x = direction.x * playerStats.speed * delta;
+                velocity.z = direction.z * playerStats.speed * delta;
+
+                camera.translateX(velocity.x);
+                camera.translateZ(-velocity.z); // Three.js Z axis is backwards for FPS
+
+                // Gravité
+                verticalVelocity -= GRAVITY * delta;
+                camera.position.y += verticalVelocity * delta;
+
+                if (camera.position.y < 2) {
+                    camera.position.y = 2;
+                    verticalVelocity = 0;
+                    isGrounded = true;
+                    jumpCount = 0;
+                }
+
+                // IA Basique des Bots (mouvement aléatoire)
+                bots.forEach(bot => {
+                    if (!bot.isDead) {
+                        if (Math.random() < 0.02) {
+                            bot.targetMove.x = (Math.random() - 0.5) * 2;
+                            bot.targetMove.z = (Math.random() - 0.5) * 2;
+                        }
+                        bot.position.x += bot.targetMove.x * bot.speed * delta;
+                        bot.position.z += bot.targetMove.z * bot.speed * delta;
+                        
+                        // Garder les bots dans l'arène
+                        bot.position.x = Math.max(-90, Math.min(90, bot.position.x));
+                        bot.position.z = Math.max(-90, Math.min(90, bot.position.z));
+                    }
+                });
+            }
+
+            renderer.render(scene, camera);
+        }
+        animate();
+
+        window.addEventListener('resize', () => {
+            camera.aspect = window.innerWidth / window.innerHeight;
+            camera.updateProjectionMatrix();
+            renderer.setSize(window.innerWidth, window.innerHeight);
+        });
+    </script>
+</body>
+</html>
